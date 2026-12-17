@@ -147,7 +147,7 @@
               <span class="text-[11px] text-[#b4a282]">إنشاء غرفة أو كتابة رمزها</span>
             </button>
           </div>
-          <button type="button" id="btnQuickJoinRoom" class="hidden dark-btn w-full py-2 rounded-xl text-xs font-bold border-purple-400/60 text-purple-200">
+          <button type="button" id="btnQuickJoinRoom" class="dark-btn w-full py-2.5 rounded-xl text-xs font-extrabold border-purple-400/70 text-purple-200 hover:bg-purple-900/30">
             🔑 لديّ رمز غرفة من صديقي — دخول مباشر
           </button>
         </div>
@@ -441,8 +441,8 @@
               </div>
             </div>
             <div class="flex flex-wrap justify-center gap-3 pt-1">
-              <button id="btnRematch" class="gold-btn px-5 py-2.5 rounded-xl font-bold text-sm">🔄 إعادة الترتيب والقتال</button>
-              <button id="btnNewSetup" class="dark-btn px-5 py-2.5 rounded-xl font-bold text-sm">🏛️ تغيير الجيوش</button>
+              <button id="btnRematch" class="gold-btn px-5 py-2.5 rounded-xl font-bold text-sm">🔄 جولة جديدة في نفس الغرفة</button>
+              <button id="btnNewSetup" class="dark-btn px-5 py-2.5 rounded-xl font-bold text-sm">🏛️ خروج للرئيسية</button>
             </div>
           </div>
         </div>
@@ -1065,7 +1065,7 @@
       } else {
         p2Label.textContent = 'جيش الخصم (الكمبيوتر - الجهة العلوية)';
         if (p2Card) p2Card.classList.remove('hidden');
-        if (qJoin) qJoin.classList.add('hidden');
+        // keep qJoin visible
         if (goBtn) goBtn.innerHTML = '<span>📜 استعراض تفاصيل المعركة ودخول الميدان</span>';
       }
     });
@@ -1409,6 +1409,25 @@
       }
     } else if (data.type === 'BATTLE_END' && state.phase === 'battle') {
       endBattle(Number(data.p1Total) || 0, Number(data.p2Total) || 0);
+    } else if (data.type === 'SPEED_SYNC') {
+      const sp = Number(data.speed) || 1;
+      state.speed = sp;
+      document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('active', Number(b.dataset.speed) === sp));
+    } else if (data.type === 'REMATCH_START' && state.mode === 'pvp-room' && state.pvpSubMode === 'remote') {
+      if (state.phase === 'ended' || state.phase === 'battle') {
+        state.isTruceResume = false;
+        state.truceRequester = null;
+        state.pvpMyReady = false;
+        state.pvpFriendReady = false;
+        state.remoteFriendReadyData = null;
+        if (state.pvpRole === 'guest' && pendingGuestRoom) {
+          state.p1Faction = selectedGuestFaction || state.p2Faction;
+          state.p2Faction = pendingGuestRoom.hostFaction;
+        }
+        enterDeploymentScreen(true);
+        updatePvpStatusUI(`🟢 جولة جديدة في الغرفة (${state.roomCode})`, true);
+        logBattleEvent('🔄 خصمك بدأ جولة جديدة في نفس الغرفة! رتّب جيشك ثم اضغط «ابدأ المعركة».', 'gold');
+      }
     }
   }
 
@@ -1975,11 +1994,26 @@
   }
 
   // ==================== DEPLOYMENT & UNIT ACTIONS ====================
-  document.getElementById('btnBackSetup').addEventListener('click', () => {
-    stopLoop(); state.phase = 'setup';
-    screenBattle.classList.add('hidden'); screenBriefing.classList.add('hidden'); screenRoomLobby.classList.add('hidden'); screenSetup.classList.remove('hidden');
+  function resetToMainMenu() {
+    stopLoop();
+    stopTruceCountdown();
+    closePeerConnection();
+    state.phase = 'setup';
+    state.roomCode = '';
+    state.pvpRole = null;
+    state.isTruceResume = false;
+    state.truceRequester = null;
+    const badge = document.getElementById('pvpConnectionBadge');
+    if (badge) badge.classList.add('hidden');
+    const hostBox = document.getElementById('hostShareCodeBox');
+    if (hostBox) hostBox.classList.add('hidden');
+    screenBattle.classList.add('hidden');
+    screenBriefing.classList.add('hidden');
+    screenRoomLobby.classList.add('hidden');
+    screenSetup.classList.remove('hidden');
     document.getElementById('btnBackSetup').classList.add('hidden');
-  });
+  }
+  document.getElementById('btnBackSetup').addEventListener('click', resetToMainMenu);
 
   function sumBattalions(list) {
     let cav = 0, inf = 0, def = 0, arc = 0;
@@ -2021,7 +2055,7 @@
     state.p2TrucesLeft = 2;
     state.isTruceResume = false;
     updateTruceButton();
-    document.getElementById('btnStartBattle').innerHTML = '<span>⚔️ ابدأ المعركة الآن!</span>';
+    const sb0 = document.getElementById('btnStartBattle'); sb0.disabled = false; sb0.innerHTML = '<span>⚔️ ابدأ المعركة الآن!</span>';
     if (!keepJoinedP2 && state.mode !== 'pvp-room') {
       state.seed = Math.floor(Math.random() * 900000) + 100000;
       state.roomCode = '';
@@ -2861,17 +2895,37 @@
   // ==================== SPEED & PAUSE ====================
   document.querySelectorAll('[data-speed]').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-speed]').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active'); state.speed = Number(btn.dataset.speed);
+      const sp = Number(btn.dataset.speed) || 1;
+      document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('active', Number(b.dataset.speed) === sp));
+      state.speed = sp;
+      if (state.mode === 'pvp-room' && state.pvpSubMode === 'remote') {
+        sendPvpMsg({ type: 'SPEED_SYNC', speed: sp });
+      }
     });
   });
   document.getElementById('btnPauseBattle').addEventListener('click', () => {
     state.paused = !state.paused; document.getElementById('btnPauseBattle').textContent = state.paused ? '▶ استئناف' : '⏸ إيقاف';
   });
-  document.getElementById('btnRematch').addEventListener('click', () => enterDeploymentScreen(state.joinedWithFriendFormation));
-  document.getElementById('btnNewSetup').addEventListener('click', () => {
-    stopLoop(); state.phase = 'setup'; screenBattle.classList.add('hidden'); screenSetup.classList.remove('hidden'); document.getElementById('btnBackSetup').classList.add('hidden');
+  document.getElementById('btnRematch').addEventListener('click', () => {
+    if (state.mode === 'pvp-room' && state.pvpSubMode === 'remote') {
+      state.isTruceResume = false;
+      state.truceRequester = null;
+      state.pvpMyReady = false;
+      state.pvpFriendReady = false;
+      state.remoteFriendReadyData = null;
+      if (state.pvpRole === 'guest' && pendingGuestRoom) {
+        state.p1Faction = selectedGuestFaction || state.p2Faction;
+        state.p2Faction = pendingGuestRoom.hostFaction;
+      }
+      sendPvpMsg({ type: 'REMATCH_START' });
+      enterDeploymentScreen(true);
+      updatePvpStatusUI(state.pvpConnected ? `🟢 جولة جديدة في الغرفة (${state.roomCode})` : `🟡 الغرفة (${state.roomCode})`, state.pvpConnected);
+      logBattleEvent('🔄 بدأت جولة جديدة في نفس الغرفة! رتّبا جيشيكما ثم اضغطا «ابدأ المعركة».', 'gold');
+    } else {
+      enterDeploymentScreen(state.joinedWithFriendFormation);
+    }
   });
+  document.getElementById('btnNewSetup').addEventListener('click', resetToMainMenu);
 
   // ==================== CANVAS INPUT (DEPLOY + DRAG ONE OF 3 GLOWING SQUADS IN BATTLE!) ====================
   function resizeCanvas() {
@@ -3441,7 +3495,7 @@
       logBattleEvent(statusMsg, diff >= 0 ? 'blue' : 'red');
     }
     if (state.mode === 'pvp-room' && state.pvpSubMode === 'remote' && state.pvpRole === 'host') {
-      if (!stats.lastSyncTime || state.battleTime - stats.lastSyncTime >= 0.6) {
+      if (!stats.lastSyncTime || state.battleTime - stats.lastSyncTime >= 0.25) {
         stats.lastSyncTime = state.battleTime;
         sendPvpMsg({
           type: 'STATE_SYNC',
@@ -3453,12 +3507,13 @@
       if (state.mode === 'pvp-room' && state.pvpSubMode === 'remote') {
         if (state.pvpRole === 'host') {
           sendPvpMsg({ type: 'BATTLE_END', p1Total, p2Total });
-          setTimeout(() => sendPvpMsg({ type: 'BATTLE_END', p1Total, p2Total }), 300);
+          setTimeout(() => sendPvpMsg({ type: 'BATTLE_END', p1Total, p2Total }), 250);
+          setTimeout(() => sendPvpMsg({ type: 'BATTLE_END', p1Total, p2Total }), 600);
           endBattle(p1Total, p2Total);
         }
         if (!stats.guestEndFallbackSet && state.pvpRole === 'guest') {
           stats.guestEndFallbackSet = true;
-          setTimeout(() => { if (state.phase === 'battle') endBattle(p1Total, p2Total); }, 1500);
+          setTimeout(() => { if (state.phase === 'battle') endBattle(p1Total, p2Total); }, 4500);
         }
       } else {
         endBattle(p1Total, p2Total);
@@ -3753,12 +3808,28 @@
   }
 
   // ==================== LOOP ====================
+  let simAccumulator = 0;
   function loop(ts) {
     if (!lastTimestamp) lastTimestamp = ts;
-    const rawDt = Math.min(0.05, (ts - lastTimestamp) / 1000);
+    const frameDt = Math.min(0.05, (ts - lastTimestamp) / 1000);
     lastTimestamp = ts;
     if (state.phase === 'battle' && !state.paused) {
-      for (let s = 0; s < state.speed; s++) { stepSimulation(rawDt); if (state.phase !== 'battle') break; }
+      const isRemote = (state.mode === 'pvp-room' && state.pvpSubMode === 'remote');
+      if (isRemote) {
+        simAccumulator += frameDt * state.speed;
+        const fixedStep = 1 / 60;
+        let steps = 0;
+        while (simAccumulator >= fixedStep && steps < 4) {
+          stepSimulation(fixedStep);
+          simAccumulator -= fixedStep;
+          steps++;
+          if (state.phase !== 'battle') break;
+        }
+      } else {
+        for (let s = 0; s < state.speed; s++) { stepSimulation(frameDt); if (state.phase !== 'battle') break; }
+      }
+    } else {
+      simAccumulator = 0;
     }
     renderField();
     animFrameId = requestAnimationFrame(loop);
